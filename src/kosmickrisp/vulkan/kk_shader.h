@@ -226,8 +226,9 @@ kk_buffer_addr_format(VkPipelineRobustnessBufferBehaviorEXT robustness)
    }
 }
 
-/* How input attachments read as textures are read. They're 2D arrays, and
- * every single-sample one also has a 2D view of its first layer.
+/* How input attachments read as textures are read. They're 2D arrays, but
+ * Metal can't view linear textures as arrays, so linear images only have a 2D
+ * view. Every single-sample input attachment has one.
  */
 enum kk_input_read {
    /* The pipeline only renders layer 0 */
