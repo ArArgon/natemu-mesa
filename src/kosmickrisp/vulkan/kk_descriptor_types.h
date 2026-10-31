@@ -32,9 +32,14 @@ struct kk_sampled_image_descriptor {
    uint16_t image_flags;
    uint16_t pad16;
    float sampler_lod_bias;
-   /* The faces of a cube view as a 2D array, see
-    * kk_nir_lower_non_seamless_cube */
-   uint64_t cube_array_gpu_resource_id;
+   union {
+      /* The faces of a cube view as a 2D array, see
+       * kk_nir_lower_non_seamless_cube */
+      uint64_t cube_array_gpu_resource_id;
+      /* Single-sample input attachments only: a 2D view of the first layer,
+       * beside the array view in image_gpu_resource_id. */
+      uint64_t input_2d_gpu_resource_id;
+   };
 };
 
 static_assert(sizeof(struct kk_sampled_image_descriptor) == 64,

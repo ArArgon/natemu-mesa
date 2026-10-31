@@ -42,6 +42,9 @@ struct kk_image_view {
        * arrays, and sampled may not be */
       mtl_texture *mtl_handle_input;
 
+      /* Single-sample input attachments only: a 2D view of the first layer */
+      mtl_texture *mtl_handle_input_2d;
+
       /* Used if view has to create its own alias of a specific subresource */
       mtl_texture *mtl_handle_subres;
 
@@ -58,6 +61,7 @@ struct kk_image_view {
       uint64_t sampled_residency_gpu_resource_id;
       uint64_t storage_residency_gpu_resource_id;
       uint64_t input_gpu_resource_id;
+      uint64_t input_2d_gpu_resource_id;
    } planes[3];
 };
 
