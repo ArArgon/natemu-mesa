@@ -2073,7 +2073,8 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
       .out_draw = out_draws.gpu,
       .in_draw_stride_el = data->indirect_command.stride / sizeof(uint32_t),
       /* Handle primitive restart disable by forcing index to UINT32_MAX */
-      .restart_index = !data->restart ? UINT32_MAX : data->restart_index,
+      .restart_index =
+         data->restart && data->indexed ? data->restart_index : UINT32_MAX,
       .index_buffer_size_el =
          data->indexed ? data->index_buffer.range / data->index_buffer_el_size_B
                        : 0u,
@@ -2427,7 +2428,7 @@ kk_unroll_provoking(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
       cmd, kk_grid_1d(1024 * data->draw_count), true, data->index_buffer.addr,
       kk_heap(cmd), data->indirect_command.addr, out_draws.gpu,
       data->indirect_command.stride / sizeof(uint32_t),
-      !data->restart ? UINT32_MAX : data->restart_index,
+      data->restart && data->indexed ? data->restart_index : UINT32_MAX,
       data->indexed ? data->index_buffer.range / data->index_buffer_el_size_B
                     : 0u,
       data->indexed ? data->index_buffer_el_size_B : 0u, data->prim);
