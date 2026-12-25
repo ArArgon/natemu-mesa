@@ -3807,6 +3807,7 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
 
    kk_flush_gfx_state(cmd);
    params.template_root = desc->root.addr;
+   params.root_size_dw = kk_descriptor_root_size(desc) / 4;
 
    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
    if (vs && (vk->dgc_info & BITFIELD_BIT(MESA_VK_DGC_VB))) {

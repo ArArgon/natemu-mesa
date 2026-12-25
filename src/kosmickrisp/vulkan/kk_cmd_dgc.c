@@ -177,7 +177,6 @@ kk_dgc_prepare(struct kk_cmd_buffer *cmd,
       .predicate_inverted = cmd->state.cond_render.inverted,
       .max_seq = info->maxSequenceCount,
       .stream_stride_dw = vk->stride / 4,
-      .root_size_dw = sizeof(struct kk_root_descriptor_table) / 4,
       .root_stride_dw = bufs->root_stride_B / 4,
       .cmd_src_dw =
          (dispatch ? vk->dispatch_src_offset_B : vk->draw_src_offset_B) / 4,

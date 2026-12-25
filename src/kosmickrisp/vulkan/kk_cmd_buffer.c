@@ -1437,6 +1437,8 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
       }
    }
    assert(dyn_buffer_start <= KK_MAX_DYNAMIC_BUFFERS);
+   desc->dynamic_buffer_count =
+      MAX2(desc->dynamic_buffer_count, dyn_buffer_start);
    assert(next_dyn_offset <= info->dynamicOffsetCount);
 
    desc->root_dirty = true;
@@ -1655,7 +1657,8 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
 {
    struct kk_descriptor_state *desc = kk_get_descriptors_state(cmd, bind_point);
    struct kk_root_descriptor_table *root = &desc->root;
-   struct kk_ptr root_ptr = kk_pool_alloc(cmd, sizeof(*root), 8u);
+   const uint32_t size = kk_descriptor_root_size(desc);
+   struct kk_ptr root_ptr = kk_pool_alloc(cmd, size, 8u);
    if (unlikely(!root_ptr.gpu))
       return 0u;
 
@@ -1665,7 +1668,7 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
       dev->sparse_residency.bo ? dev->sparse_residency.bo->gpu : 0u;
    root->atomic64 = dev->atomic64.bo->gpu;
 
-   memcpy(root_ptr.cpu, root, sizeof(*root));
+   memcpy(root_ptr.cpu, root, size);
    desc->root_dirty = false;
 
    return root_ptr.gpu;

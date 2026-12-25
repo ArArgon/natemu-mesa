@@ -204,6 +204,7 @@ kk_cmd_dispatch_generated(struct kk_cmd_buffer *cmd,
 
    kk_flush_compute_state(cmd);
    params.template_root = desc->root.addr;
+   params.root_size_dw = kk_descriptor_root_size(desc) / 4;
    kk_dgc_process(cmd, &params);
 
    struct kk_shader *cs = cmd->state.shaders[MESA_SHADER_COMPUTE];

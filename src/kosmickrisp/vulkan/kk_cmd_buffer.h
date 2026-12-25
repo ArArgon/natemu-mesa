@@ -71,9 +71,6 @@ struct kk_root_descriptor_table {
    /* Descriptor set base addresses */
    uint64_t sets[KK_MAX_SETS];
 
-   /* Dynamic buffer bindings */
-   struct kk_buffer_address dynamic_buffers[KK_MAX_DYNAMIC_BUFFERS];
-
    /* Start index in dynamic_buffers where each set starts */
    uint8_t set_dynamic_buffer_start[KK_MAX_SETS];
 
@@ -83,10 +80,16 @@ struct kk_root_descriptor_table {
 
    /* What the vertex stage of a draw adds to z / w, see kk_flush_depth_bias */
    float depth_bias_offset[KK_MAX_VIEWPORTS];
+
+   /* Dynamic buffer bindings. Last, because only those in use are uploaded, see
+    * kk_descriptor_root_size */
+   struct kk_buffer_address dynamic_buffers[KK_MAX_DYNAMIC_BUFFERS];
 };
 
 struct kk_descriptor_state {
    bool root_dirty;
+   /* Highest dynamic buffer bound to the root since the last reset, plus one */
+   uint32_t dynamic_buffer_count;
    struct kk_root_descriptor_table root;
 
    uint32_t set_sizes[KK_MAX_SETS];
@@ -95,6 +98,16 @@ struct kk_descriptor_state {
    uint32_t push_dirty;
    struct kk_push_descriptor_set *push[KK_MAX_SETS];
 };
+
+/* How much of the root kk_upload_descriptor_root uploads */
+static inline uint32_t
+kk_descriptor_root_size(const struct kk_descriptor_state *desc)
+{
+   /* Shaders read the first dynamic buffer's zero even without any bound */
+   return offsetof(struct kk_root_descriptor_table, dynamic_buffers) +
+          MAX2(desc->dynamic_buffer_count, 1u) *
+             sizeof(desc->root.dynamic_buffers[0]);
+}
 
 #define KK_SINK_RO_OFFSET 64
 #define KK_SINK_SIZE      128
