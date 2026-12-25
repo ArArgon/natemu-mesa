@@ -1228,7 +1228,7 @@ kk_image_plane_create_texture(struct kk_image_plane *plane,
    /* Linear textures in Metal need to be allocated through a buffer... */
    if (plane->layout.linear)
       return mtl_new_texture_with_descriptor_linear(plane->mem->bo->map, layout,
-                                                    mem_offset_B);
+                                                    mem_offset_B, false);
 
    return mtl_new_texture_with_descriptor(plane->mem->bo->mtl_handle, layout,
                                           mem_offset_B);

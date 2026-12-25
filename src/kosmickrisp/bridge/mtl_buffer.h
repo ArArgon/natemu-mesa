@@ -21,6 +21,6 @@ void *mtl_get_contents(mtl_buffer *buffer);
 
 /* Allocation from buffer */
 mtl_texture *mtl_new_texture_with_descriptor_linear(
-   mtl_buffer *buffer, const struct kk_image_layout *layout, uint64_t offset);
+   mtl_buffer *buffer, const struct kk_image_layout *layout, uint64_t offset, bool sparse);
 
 #endif /* MTL_BUFFER_H */
