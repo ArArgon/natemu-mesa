@@ -17,6 +17,7 @@
 
 #include "vk_image.h"
 
+struct kk_device;
 struct kk_device_memory;
 struct kk_physical_device;
 struct kk_queue;
@@ -52,6 +53,11 @@ struct kk_image_plane {
    mtl_texture *mtl_handle_array;
    mtl_texture *mtl_handle_residency;
    uint64_t addr;
+   /* The base textures of mtl_handle and mtl_handle_array were added to the
+    * device's residency set by this plane when it was bound to memory, and are
+    * removed when it is finished. Not set for planes that alias a swapchain
+    * image's or a drawable's textures, or for sparse images. */
+   bool resident;
 };
 
 struct kk_image {
@@ -151,6 +157,9 @@ kk_image_memory_aspects_to_plane(ASSERTED const struct kk_image *image,
 mtl_texture *kk_image_plane_create_texture(struct kk_image_plane *plane,
                                            struct kk_image_layout *layout,
                                            uint64_t offset_B);
+
+void kk_image_plane_remove_from_residency_set(struct kk_device *dev,
+                                              struct kk_image_plane *plane);
 
 void kk_image_set_label(struct kk_image *image, const char *label);
 
