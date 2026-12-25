@@ -667,6 +667,12 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
        * timestamp after it wait for `stage` of the earlier commands. */
       enum mtl_stages stages = vk_pipeline_stages_to_mtl_stages(
          stage, true, dev->vk.enabled_features.conditionalRendering);
+      /* Encoders overlap: without a barrier, a timestamp can be sampled before
+       * an earlier one of this command buffer and be the smaller of the two.
+       * So one that waits also waits for the dispatches of the earlier ones.
+       * TOP_OF_PIPE and NONE still wait for nothing. */
+      if (waits && util_dynarray_num_elements(&cmd->ts_entries, uint32_t) > 1)
+         stages |= MTL_STAGE_DISPATCH;
       stages |=
          kk_cmd_add_chained_barrier_stages(cmd, stages, MTL_STAGE_DISPATCH);
       kk_cmd_barrier(cmd, stages, MTL_STAGE_DISPATCH);
