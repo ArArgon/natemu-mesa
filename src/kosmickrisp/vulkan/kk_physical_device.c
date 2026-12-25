@@ -89,7 +89,10 @@ kk_get_device_extensions(const struct kk_instance *instance,
       .EXT_buffer_device_address = true,
       .EXT_descriptor_indexing = true,
       .EXT_host_query_reset = true,
-      .EXT_sampler_filter_minmax = true,
+      /* The emulation for older families multiplies the size and the compile
+       * time of every shader that samples, for applications that never ask for
+       * a reduction mode too. */
+      .EXT_sampler_filter_minmax = kk_has_native_sampler_minmax(pdev),
       .EXT_scalar_block_layout = true,
       .EXT_separate_stencil_usage = true,
       .EXT_shader_viewport_index_layer = true,
