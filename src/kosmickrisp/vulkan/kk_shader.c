@@ -2853,7 +2853,11 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
 
    /* Only draws without a tessellation or geometry stage run from indirect
     * command buffers */
-   pipe->gfx.render_icb = !(vs->info.vs.additional_stages_bits &
+   /* Metal should refuse indirect command buffers for shaders it cannot build
+    * them for, but on some systems its compiler crashes instead (seen on M2 with
+    * macOS 27.3.1). So only ask for them when told to. */
+   pipe->gfx.render_icb = KK_DEBUG(FORCE_ICB) &&
+                          !(vs->info.vs.additional_stages_bits &
                             (BITFIELD_BIT(MESA_SHADER_TESS_EVAL) |
                              BITFIELD_BIT(MESA_SHADER_GEOMETRY)));
    pipe->gfx.render = kk_new_render_pipeline(
