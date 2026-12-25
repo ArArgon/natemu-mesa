@@ -267,11 +267,14 @@ kk_get_device_features(
       .shaderInt16 = true,
       .shaderInt64 = true,
       .shaderResourceMinLod = true,
-      .sparseBinding = true,
-      .sparseResidencyBuffer = true,
-      .sparseResidencyImage2D = true,
-      .shaderResourceResidency = true,
-      .sparseResidencyAliased = true,
+      /* Sparse resources are not offered: every format and sample count would
+       * have to support them, and Metal has queue timeouts and wrong residency
+       * codes for some textures. */
+      .sparseBinding = false,
+      .sparseResidencyBuffer = false,
+      .sparseResidencyImage2D = false,
+      .shaderResourceResidency = false,
+      .sparseResidencyAliased = false,
       .shaderSampledImageArrayDynamicIndexing = true,
       .shaderStorageBufferArrayDynamicIndexing = true,
       .shaderStorageImageArrayDynamicIndexing = true,
@@ -626,7 +629,7 @@ kk_get_device_properties(
       .maxMemoryAllocationCount = 4096,
       .maxSamplerAllocationCount = max_samplers,
       .bufferImageGranularity = 16,
-      .sparseAddressSpaceSize = KK_SPARSE_ADDR_SPACE_SIZE,
+      .sparseAddressSpaceSize = 0,
       .maxBoundDescriptorSets = KK_MAX_SETS,
       .maxPerStageDescriptorSamplers = KK_MAX_DESCRIPTORS,
       .maxPerStageDescriptorUniformBuffers = KK_MAX_DESCRIPTORS,
@@ -724,9 +727,9 @@ kk_get_device_properties(
       .nonCoherentAtomSize = 64,
 
       /* Vulkan 1.0 sparse properties */
-      .sparseResidencyNonResidentStrict = true,
+      .sparseResidencyNonResidentStrict = false,
       .sparseResidencyAlignedMipSize = false,
-      .sparseResidencyStandard2DBlockShape = true,
+      .sparseResidencyStandard2DBlockShape = false,
       .sparseResidencyStandard2DMultisampleBlockShape = false,
       .sparseResidencyStandard3DBlockShape = false,
 
@@ -1362,8 +1365,7 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
 
    pdev->queue_families[pdev->queue_family_count++] = (struct kk_queue_family){
       .queue_flags =
-         VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT |
-         VK_QUEUE_SPARSE_BINDING_BIT,
+         VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT,
       .queue_count = 1,
    };
    assert(pdev->queue_family_count <= ARRAY_SIZE(pdev->queue_families));
