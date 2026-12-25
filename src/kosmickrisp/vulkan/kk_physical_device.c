@@ -969,7 +969,7 @@ kk_get_device_properties(
       .maxTransformFeedbackBufferDataSize = 512,
       .maxTransformFeedbackBufferDataStride = 512,
       .transformFeedbackQueries = true,
-      .transformFeedbackStreamsLinesTriangles = false,
+      .transformFeedbackStreamsLinesTriangles = true,
       .transformFeedbackRasterizationStreamSelect = true,
       .transformFeedbackDraw = true,
 
