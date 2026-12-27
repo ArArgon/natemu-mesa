@@ -1388,7 +1388,6 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
 
 /* ---------- OpenAdapter12 ---------- */
 
-__declspec(dllexport)
 HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPENADAPTER *pOpenData)
 {
     TR_LOG("OpenAdapter12");

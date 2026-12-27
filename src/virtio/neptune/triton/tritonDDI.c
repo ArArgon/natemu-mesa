@@ -1278,7 +1278,6 @@ static HRESULT APIENTRY tritonGetCaps(D3D10DDI_HADAPTER hAdapter,
 
 /* ---------- OpenAdapter10_2 ---------- */
 
-__declspec(dllexport)
 HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
 {
     TR_LOG("OpenAdapter10_2: Interface=0x%08x Version=0x%08x",

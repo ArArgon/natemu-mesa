@@ -508,7 +508,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
     if (src && src->pResource && !src->pCompanion && !src->CompanionFailed &&
         q->pDev && (src->ResidencyOnlyAlloc || !src->hKMAllocation)) {
         D3D12_RESOURCE_DESC desc;
-        ID3D12Resource_GetDesc(src->pResource, &desc);
+        src->pResource->lpVtbl->GetDesc(src->pResource, &desc);
         HRESULT hr = E_INVALIDARG;
         BOOL resolvable = desc.SampleDesc.Count <= 1;
         if (!resolvable) {

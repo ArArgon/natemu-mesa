@@ -32,7 +32,7 @@
  * of the same names (D3D11CreateDevice, CreateDXGIFactory, ...). */
 #define NPT_DLLEXPORT
 #else
-#define NPT_DLLEXPORT __attribute__((dllexport))
+#define NPT_DLLEXPORT
 #endif
 #define NPT_API NPT_DLLEXPORT NPT_WINAPI
 #else
