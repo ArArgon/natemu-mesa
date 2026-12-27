@@ -104,6 +104,13 @@ void tritonSharedBridgeReleaseImportRes(void *pDeviceWrapper, uint32_t alloc,
 void *tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
                                 const struct triton_shared_texture_desc *desc);
 
+/* CPU mapping of the single-plane linear shared texture behind
+ * \p pResourceWrapper.  Returns the object to release, NULL on failure. */
+void *tritonSharedBridgeMapTexture(void *pDeviceWrapper, void *pResourceWrapper,
+                                   const void **out_ptr, uint32_t *out_pitch);
+
+void tritonSharedBridgeUnmapTexture(void *pDeviceWrapper, void *map);
+
 #ifdef __cplusplus
 }
 #endif

@@ -345,6 +345,11 @@ typedef struct TRITON_RESOURCE {
      * hKMAllocation then names its blob.  NULL otherwise. */
     ID3D11Resource        *pPresentCompanion;
 
+    /* Copies a windowed blt present shows one frame behind
+     * (tritonPresentBehind); NULL until the first such present. */
+    struct TRITON_BLT_RING *pBltRing;
+    BOOL                   bltRingFailed;
+
     /* Head of the intrusive list of live views wrapping this resource. */
     TRITON_VIEWLINK       *pViewList;
 } TRITON_RESOURCE, *PTRITON_RESOURCE;
@@ -498,6 +503,28 @@ void tritonUpdateTirPixelShader(PTRITON_DEVICE pD);
 
 /* Fill r's present companion, if any (tritonResource.c). */
 void tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r);
+
+/* Copies of a windowed back buffer, filled by the GPU (tritonPresentBehind). */
+#define TRITON_BLT_STAGES 3
+typedef struct TRITON_BLT_RING {
+    PTRITON_DEVICE   pD;
+    TRITON_RESOURCE  stage[TRITON_BLT_STAGES];
+    UINT64           fence[TRITON_BLT_STAGES]; /* present fence value of the copy */
+    void            *map[TRITON_BLT_STAGES];   /* CPU view, for the timer */
+    const void      *pixels[TRITON_BLT_STAGES];
+    UINT             pitch[TRITON_BLT_STAGES];
+    UINT             next;
+    int              last;                     /* the newest copy, -1 at first */
+    int              shown;                    /* the copy the window has */
+    ULONGLONG        lastTick;
+    HWND             hwnd;                     /* the swap chain's window */
+    /* Shows the newest copy when no further present comes. */
+    PTP_TIMER        timer;
+    BOOL             armed;
+    CRITICAL_SECTION lock;                     /* all but the maps, against the timer */
+} TRITON_BLT_RING;
+TRITON_BLT_RING *tritonBltRingCreate(PTRITON_DEVICE pD, const TRITON_RESOURCE *src);
+void tritonBltRingDestroy(PTRITON_DEVICE pD, TRITON_BLT_RING *ring);
 
 #ifdef __cplusplus
 } /* extern "C" */

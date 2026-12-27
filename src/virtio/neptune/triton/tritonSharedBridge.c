@@ -110,6 +110,34 @@ tritonSharedBridgeReleaseImportRes(void *pDeviceWrapper, uint32_t alloc,
 }
 
 void *
+tritonSharedBridgeMapTexture(void *pDeviceWrapper, void *pResourceWrapper,
+                             const void **out_ptr, uint32_t *out_pitch)
+{
+   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
+   struct triton_shared_texture_desc exp;
+   memset(&exp, 0, sizeof(exp));
+   if (!dev || !dev->renderer || !dev->renderer->ops.map_host_blob ||
+       !tritonSharedBridgeExportBlob(pResourceWrapper, &exp) ||
+       exp.plane_count != 1 || exp.modifier != 0 /* linear */)
+      return NULL;
+   struct npt_renderer_shmem *map =
+      dev->renderer->ops.map_host_blob(dev->renderer, exp.blob_id, exp.allocation_size);
+   if (!map)
+      return NULL;
+   *out_ptr = (const uint8_t *)map->mmap_ptr + exp.planes[0].offset;
+   *out_pitch = (uint32_t)exp.planes[0].pitch;
+   return map;
+}
+
+void
+tritonSharedBridgeUnmapTexture(void *pDeviceWrapper, void *map)
+{
+   struct npt_device *dev = npt_com_self_device(pDeviceWrapper);
+   if (dev && dev->renderer)
+      npt_renderer_shmem_unref(dev->renderer, map);
+}
+
+void *
 tritonSharedBridgeOpenRes(void *pDeviceWrapper, uint32_t res_id,
                           const struct triton_shared_texture_desc *opts)
 {

@@ -153,6 +153,11 @@ struct npt_renderer_ops {
    void (*release_import_res)(struct npt_renderer *renderer,
                               uint32_t alloc, uint32_t res_kmt);
 
+   /* CPU mapping of a host-created blob staged as this context's pending
+    * one; released like any shmem.  DDI/Win32 only. */
+   struct npt_renderer_shmem *(*map_host_blob)(struct npt_renderer *renderer,
+                                               uint64_t blob_id, uint64_t size);
+
    /* One WSI instance per swapchain: init returns *out_wsi, which the
     * other wsi_* ops take, until wsi_destroy.
     * Implementation takes ownership (dups) the FDs.

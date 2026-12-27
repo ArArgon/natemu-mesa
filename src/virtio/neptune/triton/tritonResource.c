@@ -206,6 +206,8 @@ tritonCreateResource(D3D10DDI_HDEVICE hDevice,
     r->ByteStride  = pArgs->ByteStride;
     r->pResource        = NULL;
     r->pPresentCompanion = NULL;
+    r->pBltRing         = NULL;
+    r->bltRingFailed    = FALSE;
     r->pViewList        = NULL;
     /* A resource is a display primary only when the runtime supplies
      * pPrimaryDesc (d3d10umddi.h: "If pPrimaryDesc absent, blt/copy style
@@ -503,12 +505,92 @@ tritonResourceSyncPresentCompanion(PTRITON_DEVICE pD, PTRITON_RESOURCE r)
                                                    NULL);
 }
 
+void APIENTRY tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource);
+
+/* The stages are device allocations (no runtime resource), so
+ * tritonDestroyResource frees them by handle. */
+TRITON_BLT_RING *
+tritonBltRingCreate(PTRITON_DEVICE pD, const TRITON_RESOURCE *src)
+{
+    TRITON_BLT_RING *ring = (TRITON_BLT_RING *)HeapAlloc(
+        GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*ring));
+    if (!ring)
+        return NULL;
+    ring->pD    = pD;
+    ring->last  = -1;
+    ring->shown = -1;
+    InitializeCriticalSection(&ring->lock);
+    for (UINT i = 0; i < TRITON_BLT_STAGES; i++) {
+        PTRITON_RESOURCE r = &ring->stage[i];
+        r->Format           = src->Format;
+        r->Width            = src->Width;
+        r->Height           = src->Height;
+        r->Depth            = 1;
+        r->MipLevels        = 1;
+        r->ArraySize        = 1;
+        r->SampleDesc.Count = 1;
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width            = r->Width;
+        d.Height           = r->Height;
+        d.MipLevels        = 1;
+        d.ArraySize        = 1;
+        d.Format           = r->Format;
+        d.SampleDesc.Count = 1;
+        d.Usage            = D3D11_USAGE_DEFAULT;
+        d.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags        = D3D11_RESOURCE_MISC_SHARED;
+        ID3D11Texture2D *tex = NULL;
+        if (FAILED(ID3D11Device1_CreateTexture2D(pD->pDev1, &d, NULL, &tex)) || !tex)
+            goto fail;
+        r->pResource = (ID3D11Resource *)tex;
+        if (!tritonRegisterSharedBlob(pD, r, r->pResource, D3D11_USAGE_DEFAULT,
+                                      d.BindFlags, 0, d.MiscFlags, r->Format, FALSE))
+            goto fail;
+        ring->map[i] = tritonSharedBridgeMapTexture(pD->pDev1, r->pResource,
+                                                    &ring->pixels[i], &ring->pitch[i]);
+        if (!ring->map[i])
+            goto fail;
+    }
+    return ring;
+fail:
+    tritonBltRingDestroy(pD, ring);
+    return NULL;
+}
+
+void
+tritonBltRingDestroy(PTRITON_DEVICE pD, TRITON_BLT_RING *ring)
+{
+    if (ring->timer) {
+        /* Not armed, the callback does not set the timer again. */
+        EnterCriticalSection(&ring->lock);
+        ring->armed = FALSE;
+        LeaveCriticalSection(&ring->lock);
+        SetThreadpoolTimer(ring->timer, NULL, 0, 0);
+        WaitForThreadpoolTimerCallbacks(ring->timer, TRUE);
+        CloseThreadpoolTimer(ring->timer);
+    }
+    D3D10DDI_HDEVICE hDevice = { pD };
+    for (UINT i = 0; i < TRITON_BLT_STAGES; i++) {
+        if (ring->map[i])
+            tritonSharedBridgeUnmapTexture(pD->pDev1, ring->map[i]);
+        D3D10DDI_HRESOURCE hStage = { &ring->stage[i] };
+        tritonDestroyResource(hDevice, hStage);
+    }
+    DeleteCriticalSection(&ring->lock);
+    HeapFree(GetProcessHeap(), 0, ring);
+}
+
 void APIENTRY
 tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
 {
     PTRITON_RESOURCE r = (PTRITON_RESOURCE)(hResource.pDrvPrivate);
     if (!r) return;
     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+
+    if (r->pBltRing) {
+        tritonBltRingDestroy(pD, r->pBltRing);
+        r->pBltRing = NULL;
+    }
 
     /* Consumer: drop the transport-context attach rig before the host
      * texture; the imported texture keeps the dmabuf alive on its own. */

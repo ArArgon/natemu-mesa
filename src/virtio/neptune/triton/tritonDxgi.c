@@ -192,6 +192,45 @@ triton_pt_account(double sig, double arm, double wait, BOOL already)
    }
 }
 
+/* Sleeps in 1ms slices until the present fence reaches `target`, at most the
+ * present deadline; FALSE if it did not.  No event is armed: an arm submits a
+ * flip-gate token. */
+static BOOL
+tritonPresentWaitPolled(ID3D11Fence *pFence, UINT64 target)
+{
+   const ULONGLONG deadline = GetTickCount64() + TRITON_PRESENT_DEADLINE_MS;
+   /* 1ms slices: the completed value is published by the host at a 1ms
+    * cadence, so finer polling buys nothing and coarser adds pacing
+    * latency straight onto the frame time.  A HIGH_RESOLUTION waitable
+    * timer, not Sleep(1): Sleep quantizes to the process timer
+    * resolution (15.6ms unless the app raised it with timeBeginPeriod),
+    * which would turn the slice into a frame-scale stall. */
+   HANDLE hTimer = CreateWaitableTimerExW(NULL, NULL,
+                                          CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                          TIMER_ALL_ACCESS);
+   while (ID3D11Fence_GetCompletedValue(pFence) < target) {
+      if (GetTickCount64() >= deadline) {
+         static LONG paN;
+         LONG n = InterlockedIncrement(&paN);
+         if (n == 1 || (n & 255) == 0)
+            TR_LOG("present-fence: pacing wait timed out #%ld (presenting anyway)", n);
+         break;
+      }
+      if (hTimer) {
+         LARGE_INTEGER due;
+         due.QuadPart = -10000;   /* 1ms, relative */
+         if (SetWaitableTimer(hTimer, &due, 0, NULL, NULL, FALSE)) {
+            WaitForSingleObject(hTimer, 2);
+            continue;
+         }
+      }
+      Sleep(1);
+   }
+   if (hTimer)
+      CloseHandle(hTimer);
+   return ID3D11Fence_GetCompletedValue(pFence) >= target;
+}
+
 /* Flush the frame; when `arm` is set, also signal the present fence and arm
  * the GPU-completion event (whose transport arm is what submits the KMD's
  * flip-gate token); when `wait` is additionally set, block until the GPU
@@ -358,36 +397,7 @@ tritonPresentFlushAndGate(PTRITON_DEVICE pD, BOOL arm, BOOL wait)
        * deadline.  Past the deadline, present anyway (device-lost bailout
        * semantics, same as the full gate below). */
       if (paceTarget) {
-         const ULONGLONG deadline = GetTickCount64() + TRITON_PRESENT_DEADLINE_MS;
-         /* 1ms slices: the completed value is published by the host at a 1ms
-          * cadence, so finer polling buys nothing and coarser adds pacing
-          * latency straight onto the frame time.  A HIGH_RESOLUTION waitable
-          * timer, not Sleep(1): Sleep quantizes to the process timer
-          * resolution (15.6ms unless the app raised it with timeBeginPeriod),
-          * which would turn the slice into a frame-scale stall. */
-         HANDLE hTimer = CreateWaitableTimerExW(NULL, NULL,
-                                                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                                TIMER_ALL_ACCESS);
-         while (ID3D11Fence_GetCompletedValue(pFence) < paceTarget) {
-            if (GetTickCount64() >= deadline) {
-               static LONG paN;
-               LONG n = InterlockedIncrement(&paN);
-               if (n == 1 || (n & 255) == 0)
-                  TR_LOG("present-fence: pacing wait timed out #%ld (presenting anyway)", n);
-               break;
-            }
-            if (hTimer) {
-               LARGE_INTEGER due;
-               due.QuadPart = -10000;   /* 1ms, relative */
-               if (SetWaitableTimer(hTimer, &due, 0, NULL, NULL, FALSE)) {
-                  WaitForSingleObject(hTimer, 2);
-                  continue;
-               }
-            }
-            Sleep(1);
-         }
-         if (hTimer)
-            CloseHandle(hTimer);
+         tritonPresentWaitPolled(pFence, paceTarget);
       }
       ID3D11Fence_Release(pFence);
       EnterCriticalSection(&pD->presentLock);
@@ -577,6 +587,246 @@ tritonPresentAmortize(PTRITON_DEVICE pD)
       pD->pUMCallbacks->pfnPerformAmortizedProcessingCb(pD->hRTCoreLayer);
 }
 
+/* A windowed blt present: Windows holds the caller until the KMD has copied
+ * the picture into the window, and that copy needs a finished picture, so
+ * presenting the back buffer stalls the program for its own frame's GPU work.
+ * Instead the GPU copies the frame into the next stage, and the stage before
+ * it, finished or nearly so, is presented.  When no further present comes
+ * within TRITON_BEHIND_MS a timer shows the newest one; the first present
+ * after such a pause waits for its own frame. */
+#define TRITON_BEHIND_MS 64
+
+/* The window of the swap chain, which the DDI does not name: the process's one
+ * visible window whose client area has the back buffer's size.  NULL when
+ * there is none or more than one. */
+struct tritonWindowSearch {
+   LONG w, h;
+   HWND found;
+   UINT count;
+};
+
+static BOOL CALLBACK
+tritonWindowMatch(HWND hwnd, LPARAM arg)
+{
+   struct tritonWindowSearch *s = (struct tritonWindowSearch *)arg;
+   DWORD pid = 0;
+   RECT  r;
+   GetWindowThreadProcessId(hwnd, &pid);
+   if (pid != GetCurrentProcessId())
+      return TRUE;
+   if (IsWindowVisible(hwnd) && GetClientRect(hwnd, &r) && r.right == s->w &&
+       r.bottom == s->h) {
+      s->found = hwnd;
+      s->count++;
+   }
+   return TRUE;
+}
+
+static BOOL CALLBACK
+tritonWindowMatchTop(HWND hwnd, LPARAM arg)
+{
+   DWORD pid = 0;
+   GetWindowThreadProcessId(hwnd, &pid);
+   if (pid == GetCurrentProcessId()) {
+      tritonWindowMatch(hwnd, arg);
+      EnumChildWindows(hwnd, tritonWindowMatch, arg);
+   }
+   return TRUE;
+}
+
+static HWND
+tritonPresentFindWindow(const TRITON_RESOURCE *src)
+{
+   struct tritonWindowSearch s = { (LONG)src->Width, (LONG)src->Height, NULL, 0 };
+   EnumWindows(tritonWindowMatchTop, (LPARAM)&s);
+   return s.count == 1 ? s.found : NULL;
+}
+
+/* The colours of a 32-bit pixel for GDI, red, green, blue. */
+static const DWORD *
+tritonGdiMasks(DXGI_FORMAT format)
+{
+   static const DWORD blue[3]  = { 0x00ff0000, 0x0000ff00, 0x000000ff };
+   static const DWORD red[3]   = { 0x000000ff, 0x0000ff00, 0x00ff0000 };
+   static const DWORD red10[3] = { 0x000003ff, 0x000ffc00, 0x3ff00000 };
+   switch (format) {
+   case DXGI_FORMAT_B8G8R8A8_UNORM:
+   case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+   case DXGI_FORMAT_B8G8R8X8_UNORM:
+   case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+      return blue;
+   case DXGI_FORMAT_R8G8B8A8_UNORM:
+   case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+      return red;
+   case DXGI_FORMAT_R10G10B10A2_UNORM:
+      return red10;
+   default:
+      return NULL;
+   }
+}
+
+static void
+tritonPresentSetTimer(TRITON_BLT_RING *ring, LONGLONG ms)
+{
+   ULARGE_INTEGER due;
+   due.QuadPart = (ULONGLONG)(-ms * 10000);
+   FILETIME ft = { due.LowPart, due.HighPart };
+   SetThreadpoolTimer(ring->timer, &ft, 0, 0);
+}
+
+/* The window still has the frame before the newest, and the runtime takes a
+ * present only during its own call: draws the newest, finished, with GDI.
+ * Caller holds the ring's lock. */
+static void
+tritonPresentDrawNewest(TRITON_BLT_RING *ring)
+{
+   const int i = ring->last;
+   PTRITON_RESOURCE r = &ring->stage[i];
+   RECT rc;
+   HDC  dc = GetDCEx(ring->hwnd, NULL, DCX_CACHE | DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN);
+   ring->armed = FALSE;
+   ring->shown = i;
+   if (!dc)
+      return;
+   if (GetClientRect(ring->hwnd, &rc)) {
+      struct { BITMAPINFOHEADER h; DWORD masks[3]; } bi = {{ sizeof(bi.h) }};
+      bi.h.biWidth       = (LONG)(ring->pitch[i] / 4);
+      bi.h.biHeight      = -(LONG)r->Height;
+      bi.h.biPlanes      = 1;
+      bi.h.biBitCount    = 32;
+      bi.h.biCompression = BI_BITFIELDS;
+      memcpy(bi.masks, tritonGdiMasks(r->Format), sizeof(bi.masks));
+      StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, (int)r->Width,
+                    (int)r->Height, ring->pixels[i], (BITMAPINFO *)&bi,
+                    DIB_RGB_COLORS, SRCCOPY);
+   }
+   ReleaseDC(ring->hwnd, dc);
+}
+
+/* No present came for a while. */
+static void CALLBACK
+tritonPresentLate(PTP_CALLBACK_INSTANCE inst, void *arg, PTP_TIMER timer)
+{
+   TRITON_BLT_RING *ring = (TRITON_BLT_RING *)arg;
+   EnterCriticalSection(&ring->lock);
+   if (ring->armed) {
+      if (ID3D11Fence_GetCompletedValue(ring->pD->pPresentFence) >= ring->fence[ring->last])
+         tritonPresentDrawNewest(ring);
+      else
+         tritonPresentSetTimer(ring, 4);   /* the GPU is still at it */
+   }
+   LeaveCriticalSection(&ring->lock);
+}
+
+/* After the present: shows the newest copy if no other present comes. */
+static void
+tritonPresentArmLate(TRITON_BLT_RING *ring)
+{
+   if (!ring || ring->shown == ring->last)
+      return;
+   EnterCriticalSection(&ring->lock);
+   ring->armed = TRUE;
+   tritonPresentSetTimer(ring, TRITON_BEHIND_MS);
+   LeaveCriticalSection(&ring->lock);
+}
+
+/* A blt-model back buffer.  A windowed flip chain also comes with Blt set,
+ * plus another flag; its buffers hold a frame each and stay as they are. */
+static BOOL
+tritonPresentIsPlainBlt(DXGI_DDI_PRESENT_FLAGS flags)
+{
+   DXGI_DDI_PRESENT_FLAGS blt;
+   blt.Value = 0;
+   blt.Blt   = 1;
+   return flags.Value == blt.Value;
+}
+
+/* Returns the allocation to present, 0 when `src` has to go the plain way. */
+static D3DKMT_HANDLE
+tritonPresentBehind(PTRITON_DEVICE pD, PTRITON_RESOURCE src, BOOL plainBlt)
+{
+   if (!plainBlt && src->pBltRing) {
+      /* This one shows itself, perhaps only parts of the window: bring the
+       * rest up to date first, and draw no copy over it later. */
+      TRITON_BLT_RING *old = src->pBltRing;
+      EnterCriticalSection(&old->lock);
+      if (old->armed && tritonPresentWaitPolled(pD->pPresentFence, old->fence[old->last]))
+         tritonPresentDrawNewest(old);
+      old->armed = FALSE;
+      old->last  = old->shown = -1;
+      LeaveCriticalSection(&old->lock);
+   }
+   if (!plainBlt || src->bltRingFailed || src->IsPresentable ||
+       !pD->presentLockInit)
+      return 0;
+   EnterCriticalSection(&pD->presentLock);
+   const BOOL fenced = tritonPresentEnsureFenceLocked(pD);
+   LeaveCriticalSection(&pD->presentLock);
+   if (!fenced)
+      return 0;
+   TRITON_BLT_RING *ring = src->pBltRing;
+   if (!ring) {
+      const HWND hwnd = tritonGdiMasks(src->Format) ? tritonPresentFindWindow(src) : NULL;
+      ring = hwnd ? tritonBltRingCreate(pD, src) : NULL;
+      if (ring) {
+         ring->hwnd  = hwnd;
+         ring->timer = CreateThreadpoolTimer(tritonPresentLate, ring, NULL);
+         if (!ring->timer) {
+            tritonBltRingDestroy(pD, ring);
+            ring = NULL;
+         }
+      }
+      TR_LOG("present-behind: %ux%u format %u: %s", src->Width,
+             src->Height, (UINT)src->Format, ring ? "on" : "off");
+      src->pBltRing      = ring;
+      src->bltRingFailed = !ring;
+      if (!ring)
+         return 0;
+   }
+
+   const double t0 = TRITON_PT_NOW();
+   EnterCriticalSection(&ring->lock);
+   ring->armed = FALSE;
+   const UINT k = ring->next;
+   EnterCriticalSection(&pD->presentLock);
+   if (src->SampleDesc.Count > 1)
+      ID3D11DeviceContext1_ResolveSubresource(pD->pCtx1, ring->stage[k].pResource, 0,
+                                              src->pResource, 0, src->Format);
+   else
+      ID3D11DeviceContext1_CopySubresourceRegion(pD->pCtx1, ring->stage[k].pResource,
+                                                 0, 0, 0, 0, src->pResource, 0, NULL);
+   ring->fence[k] = ++pD->presentFenceValue;
+   ID3D11DeviceContext4_Signal(pD->pCtx4, pD->pPresentFence, ring->fence[k]);
+   ID3D11DeviceContext1_Flush(pD->pCtx1);
+   LeaveCriticalSection(&pD->presentLock);
+
+   const ULONGLONG now = GetTickCount64();
+   const UINT show = ring->last >= 0 && now - ring->lastTick < TRITON_BEHIND_MS
+                        ? (UINT)ring->last : k;
+   ring->last     = (int)k;
+   ring->shown    = (int)show;
+   ring->lastTick = now;
+   ring->next     = (k + 1) % TRITON_BLT_STAGES;
+   LeaveCriticalSection(&ring->lock);
+
+   const double t1 = TRITON_PT_NOW();
+   const BOOL already =
+      ID3D11Fence_GetCompletedValue(pD->pPresentFence) >= ring->fence[show];
+   if (!already) {
+      /* A cold shader compile on the host can outlast one deadline. */
+      unsigned tries = 0;
+      BOOL     done;
+      while (!(done = tritonPresentWaitPolled(pD->pPresentFence, ring->fence[show])) &&
+             ++tries <= TRITON_PRESENT_MAX_EXTENSIONS &&
+             ID3D11Device1_GetDeviceRemovedReason(pD->pDev1) == S_OK)
+         ;
+      if (!done)
+         ring->shown = -1;   /* unfinished: the timer puts it right */
+   }
+   triton_pt_account(t1 - t0, 0.0, TRITON_PT_NOW() - t1, already);
+   return ring->stage[show].hKMAllocation;
+}
+
 static HRESULT APIENTRY
 tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
 {
@@ -616,12 +866,17 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
     * submits), composited surfaces block until the GPU finishes (DWM's
     * sampling cannot be ordered any other way).  See
     * tritonPresentFlushAndGate. */
-   if (src->pPresentCompanion) {
-      tritonPresentLock(pD);
-      tritonResourceSyncPresentCompanion(pD, src);
-      tritonPresentUnlock(pD);
+   D3DKMT_HANDLE hSrc =
+      tritonPresentBehind(pD, src, tritonPresentIsPlainBlt(pArgs->Flags) && !dst);
+   if (!hSrc) {
+      if (src->pPresentCompanion) {
+         tritonPresentLock(pD);
+         tritonResourceSyncPresentCompanion(pD, src);
+         tritonPresentUnlock(pD);
+      }
+      tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
+      hSrc = src->hKMAllocation;
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
 
    /* DXGIDDICB_PRESENT (MSDN):
     *   hSrcAllocation  the rendered back buffer to present (a flip-primary
@@ -631,11 +886,12 @@ tritonDxgiPresent(DXGI_DDI_ARG_PRESENT *pArgs)
     *   pDXGIContext    runtime cookie threaded through unchanged. */
    DXGIDDICB_PRESENT cb;
    memset(&cb, 0, sizeof(cb));
-   cb.hSrcAllocation = src->hKMAllocation;
+   cb.hSrcAllocation = hSrc;
    cb.hDstAllocation = dst ? dst->hKMAllocation : 0;
    cb.pDXGIContext   = pArgs->pDXGIContext;
    cb.hContext       = pD->hKMContext;
    HRESULT hr = tritonPresentSubmitCb(pD, &cb);
+   tritonPresentArmLate(src->pBltRing);
    InterlockedDecrement(&pD->presentInFlight);
    return hr;
 }
@@ -1333,20 +1589,27 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *pArgs)
     * the shared dmabuf.  Arm always -- the KMD's flip gate is keyed on the
     * token the arm submits; wait only for composited (non-primary)
     * surfaces. */
-   if (src->pPresentCompanion) {
-      tritonPresentLock(pD);
-      tritonResourceSyncPresentCompanion(pD, src);
-      tritonPresentUnlock(pD);
+   D3DKMT_HANDLE hSrc =
+      tritonPresentBehind(pD, src, tritonPresentIsPlainBlt(pArgs->Flags) && !dst &&
+                                      !pArgs->DirtyRects);
+   if (!hSrc) {
+      if (src->pPresentCompanion) {
+         tritonPresentLock(pD);
+         tritonResourceSyncPresentCompanion(pD, src);
+         tritonPresentUnlock(pD);
+      }
+      tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
+      hSrc = src->hKMAllocation;
    }
-   tritonPresentFlushAndGate(pD, TRUE /* arm */, !src->IsPresentable /* wait */);
 
    DXGIDDICB_PRESENT cb;
    memset(&cb, 0, sizeof(cb));
-   cb.hSrcAllocation = src->hKMAllocation;
+   cb.hSrcAllocation = hSrc;
    cb.hDstAllocation = dst ? dst->hKMAllocation : 0;
    cb.pDXGIContext   = pArgs->pDXGIContext;
    cb.hContext       = pD->hKMContext;
    HRESULT hr = tritonPresentSubmitCb(pD, &cb);
+   tritonPresentArmLate(src->pBltRing);
    tritonPresentAmortize(pD);
    InterlockedDecrement(&pD->presentInFlight);
    return hr;

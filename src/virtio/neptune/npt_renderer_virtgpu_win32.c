@@ -696,8 +696,9 @@ virtgpu_shmem_reclaim_supported(struct npt_virtgpu *gpu)
    return gpu->shmem_reclaim_state > 0;
 }
 
+/* blob_id 0: fresh shared memory; else a pending blob of this context. */
 static struct npt_renderer_shmem *
-npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
+npt_vgw32_map_host_blob(struct npt_renderer *r, uint64_t blob_id, uint64_t size)
 {
    struct npt_virtgpu *gpu = (struct npt_virtgpu *)r;
 
@@ -710,7 +711,7 @@ npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
    NTSTATUS status = virtgpu_resource_create_blob(
       gpu, VIOGPU_BLOB_MEM_HOST3D,
       VIOGPU_BLOB_FLAG_USE_MAPPABLE,
-      alloc_size, 0, &res_id, &alloc, &res_kmt, &kmd_va, &cookie);
+      alloc_size, blob_id, &res_id, &alloc, &res_kmt, &kmd_va, &cookie);
    if (!NT_SUCCESS(status))
       return NULL;
 
@@ -749,6 +750,12 @@ npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
    s->base.window_reclaimable =
       s->kmd_mapped && virtgpu_shmem_reclaim_supported(gpu);
    return &s->base;
+}
+
+static struct npt_renderer_shmem *
+npt_vgw32_shmem_create(struct npt_renderer *r, size_t size)
+{
+   return npt_vgw32_map_host_blob(r, 0, size);
 }
 
 static bool
@@ -1372,6 +1379,7 @@ npt_renderer_create_virtgpu(void)
       npt_vgw32_submit_present_fence_direct;
    gpu->base.ops.arm_gate_fence = npt_vgw32_arm_gate_fence;
    gpu->base.ops.import_res = npt_vgw32_import_res;
+   gpu->base.ops.map_host_blob = npt_vgw32_map_host_blob;
    gpu->base.ops.release_import_res = npt_vgw32_release_import_res;
    /* create_host_blob and wsi_* are wired alongside the DXGI swapchain
     * Present path; the renderer helpers NULL-check them. */
