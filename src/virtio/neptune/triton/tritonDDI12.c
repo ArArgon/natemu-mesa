@@ -160,20 +160,23 @@ triton12GetSupportedVersions(D3D12DDI_HADAPTER hAdapter,
                              UINT32 *puEntries,
                              UINT64 *pSupportedDDIInterfaceVersions)
 {
-    /* One revision.  A lower revision is not a weaker promise but a
-     * different one -- smaller tables the fill must know how to populate
-     * -- so the list holds exactly the build FillDDITable assembles:
-     * _0082 (R8) on a host with a DXIL front end, _0022 (R3) without
-     * one.  The R8 contract makes the runtime refuse a driver that
-     * advertises no DXIL (D3D12CreateDevice fails DXGI_ERROR_UNSUPPORTED
+    /* A lower revision is not a weaker promise but a different one --
+     * smaller tables the fill must know how to populate -- so the list
+     * holds exactly the builds FillDDITable assembles: _0082 (R8) and
+     * _0075 (R7) on a host with a DXIL front end, _0022 (R3) without one.
+     * _0075 is for Windows 10's own runtime (19041 to 19045), whose list
+     * ends at _0076; the runtime takes the newest it knows.  The R8
+     * contract makes the runtime refuse a driver that advertises no DXIL (D3D12CreateDevice fails DXGI_ERROR_UNSUPPORTED
      * right after its caps sweep); under R3 the SM 5.1-only list at
      * FL 11_1 is accepted.  FillDDITable copies the _0022 image for an
      * R3-sized table. */
     PTRITON12_ADAPTER pAdapter = (PTRITON12_ADAPTER)hAdapter.pDrvPrivate;
     const BOOL hostDxil = pAdapter && (pAdapter->HostCaps & TRITON_HOSTCAP_DXIL);
-    const UINT64 kSupportedVersions[] = { hostDxil ? D3D12DDI_SUPPORTED_0082
-                                                   : D3D12DDI_SUPPORTED_0022 };
-    const UINT32 kCount = 1;
+    static const UINT64 kDxil[] = { D3D12DDI_SUPPORTED_0075,
+                                    D3D12DDI_SUPPORTED_0082 };
+    static const UINT64 kNoDxil[] = { D3D12DDI_SUPPORTED_0022 };
+    const UINT64 *kSupportedVersions = hostDxil ? kDxil : kNoDxil;
+    const UINT32 kCount = hostDxil ? ARRAYSIZE(kDxil) : ARRAYSIZE(kNoDxil);
 
     if (!puEntries)
         return E_INVALIDARG;
@@ -1273,7 +1276,7 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
         triton12InstallPipelineFuncs(t);
         triton12InstallPresentDeviceFuncs(t);
         triton12InstallQueryDeviceFuncs(t);
-        if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0080)) {
+        if (tableSize >= sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0075)) {
             D3D12DDI_DEVICE_FUNCS_CORE_0033 *t33 =
                 (D3D12DDI_DEVICE_FUNCS_CORE_0033 *)&image;
             triton12InstallQueueDeviceFuncs0033(t33);
@@ -1288,13 +1291,21 @@ triton12FillDDITable(D3D12DDI_HADAPTER hAdapter,
             T12_COPY_DEVICE_FUNCS_0043_TO_0062(&image62, &image43);
             triton12InstallQueueDeviceFuncs0062(&image62);
             triton12InstallListDeviceFuncs0062(&image62);
-            D3D12DDI_DEVICE_FUNCS_CORE_0080 *t80 =
-                (D3D12DDI_DEVICE_FUNCS_CORE_0080 *)pTable;
+            /* The _0075 table is the _0080 one without its last slot
+             * (pfnImplicitShaderCacheControl): fill the newer one and
+             * hand over the part the runtime has room for. */
+            D3D12DDI_DEVICE_FUNCS_CORE_0080 image80;
+            C_ASSERT(sizeof(D3D12DDI_DEVICE_FUNCS_CORE_0075) ==
+                     offsetof(D3D12DDI_DEVICE_FUNCS_CORE_0080,
+                              pfnImplicitShaderCacheControl));
+            memset(&image80, 0, sizeof(image80));
+            D3D12DDI_DEVICE_FUNCS_CORE_0080 *t80 = &image80;
             T12_COPY_DEVICE_FUNCS_0062_TO_0080(t80, &image62);
             triton12InstallPipelineFuncs0080(t80);
             triton12InstallResourceFuncs0080(t80);
             triton12InstallListDeviceFuncs0080(t80);
-            t12StubFill_D3D12DDI_DEVICE_FUNCS_CORE_0080(t80, tableSize);
+            t12StubFill_D3D12DDI_DEVICE_FUNCS_CORE_0080(t80, sizeof(*t80));
+            memcpy(pTable, t80, min(tableSize, sizeof(*t80)));
         } else {
             /* R3 (_0022) negotiation on a no-DXIL host: the runtime's
              * table is the _0022 image itself. */
