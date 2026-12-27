@@ -1494,9 +1494,48 @@ tritonDxgiBlt(DXGI_DDI_ARG_BLT *pArgs)
 static HRESULT APIENTRY
 tritonDxgiResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *pArgs)
 {
-   (void)pArgs;
-   /* No work: cross-process shared textures are resolved to host storage
-    * when opened (tritonSharedBridge), so there is nothing to resolve here. */
+   PTRITON_DEVICE pD = pArgs ? (PTRITON_DEVICE)(pArgs->hDevice) : NULL;
+   if (!pD || !pD->pCtx1 || !pD->presentLockInit)
+      return S_OK;
+   /* Pin the device across the unlocked wait (see presentInFlight in
+    * triton.h). */
+   InterlockedIncrement(&pD->presentInFlight);
+   /* IDXGIKeyedMutex::ReleaseSync: the runtime calls neither pfnFlush nor
+    * pfnReleaseResource there, only this, and hands the texture over as soon
+    * as it returns.  The next owner is another device with its own host
+    * queue, which nothing orders after ours, so submitting is not enough:
+    * wait until the GPU has finished what this device has drawn. */
+   ID3D11Fence *pFence = NULL;
+   UINT64 v = 0;
+   EnterCriticalSection(&pD->presentLock);
+   if (tritonPresentEnsureFenceLocked(pD)) {
+      v = ++pD->presentFenceValue;
+      ID3D11DeviceContext4_Signal(pD->pCtx4, pD->pPresentFence, v);
+      pFence = pD->pPresentFence;
+      ID3D11Fence_AddRef(pFence);
+   }
+   ID3D11DeviceContext1_Flush(pD->pCtx1);
+   LeaveCriticalSection(&pD->presentLock);
+   if (pFence) {
+      /* A slow frame or a cold shader compile on the host can outlast one
+       * deadline: wait on while the device is healthy, as the present path
+       * does. */
+      unsigned tries = 0;
+      BOOL     done;
+      while (!(done = tritonPresentWaitPolled(pFence, v)) &&
+             ++tries <= TRITON_PRESENT_MAX_EXTENSIONS &&
+             ID3D11Device1_GetDeviceRemovedReason(pD->pDev1) == S_OK)
+         ;
+      if (!done) {
+         static LONG guN;
+         LONG n = InterlockedIncrement(&guN);
+         if (n == 1 || (n & 255) == 0)
+            TR_LOG("shared hand-over: gave up waiting after %u deadlines #%ld "
+                   "(texture handed over unfinished)", tries, n);
+      }
+      ID3D11Fence_Release(pFence);
+   }
+   InterlockedDecrement(&pD->presentInFlight);
    return S_OK;
 }
 
@@ -1792,9 +1831,10 @@ tritonInstallDXGIFuncs(PTRITON_DEVICE pD,
    } else if (IS_DXGI1_2_BASE_FUNCTIONS(pArgs->Interface, pArgs->Version)) {
       triton_fill_1_2(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions3);
       TR_LOG("InstallDXGIFuncs: tier DXGI1_2");
+   } else if (IS_DXGI1_1_BASE_FUNCTIONS(pArgs->Interface, pArgs->Version)) {
+      triton_fill_1_1(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions2);
+      TR_LOG("InstallDXGIFuncs: tier DXGI1_1");
    } else {
-      /* DXGI 1.0/1.1 callers get the base table; the 1.1-only
-       * pfnResolveSharedResource is a no-op, so nothing is lost. */
       triton_fill_base(pArgs->DXGIBaseDDI.pDXGIDDIBaseFunctions);
       TR_LOG("InstallDXGIFuncs: tier DXGI1_0");
    }
