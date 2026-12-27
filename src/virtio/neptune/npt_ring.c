@@ -4,6 +4,7 @@
  */
 
 #include "npt_ring.h"
+#include "util/os_time.h"
 #include "npt_workaround.h"
 #include "npt_device.h"
 #include "npt_profile.h"
@@ -48,8 +49,9 @@ npt_ring_notify(struct npt_ring *ring);
  * misses = host worker gone.  `ring` may be NULL when the watchdog isn't
  * wanted (pre-shmem-map paths).
  */
+#define NPT_RELAX_YIELD_NS 1000000
 static void
-npt_ring_relax(struct npt_ring *ring, uint32_t *iter)
+npt_ring_relax(struct npt_ring *ring, uint32_t *iter, int64_t *since)
 {
    /* busy_wait_order=8 (256 yields) hides a virtio-gpu HOST3D blob
     * page-staleness race: each yield is a scheduler slice for the
@@ -62,7 +64,18 @@ npt_ring_relax(struct npt_ring *ring, uint32_t *iter)
    const uint32_t max_misses = 3;
 
    (*iter)++;
+   if (*iter == 1)
+      *since = os_time_get_nano();
    if (*iter < (1u << busy_wait_order)) {
+      thrd_yield();
+   } else if (*iter == (1u << busy_wait_order) &&
+              os_time_get_nano() - *since < NPT_RELAX_YIELD_NS) {
+      /* A reply takes a few hundred microseconds, often a little more than
+       * the yields above, and Windows cannot sleep for less than a
+       * millisecond: go on yielding until that much time has passed.  iter
+       * stands still meanwhile, so the sleeps and the watchdog below start
+       * where they always did. */
+      (*iter)--;
       thrd_yield();
    } else {
       const uint32_t shift = util_last_bit(*iter) - busy_wait_order - 1;
@@ -626,6 +639,7 @@ npt_ring_wait_space(struct npt_ring *ring, uint32_t size)
    /* Wait with adaptive backoff -- raw thrd_yield burns CPU when the
     * host falls behind. */
    uint32_t iter = 0;
+   int64_t since = 0;
    while (!npt_ring_has_space(ring, size)) {
       if (npt_ring_load_status(ring) & NPT_RING_STATUS_FATAL_BIT)
          return false;
@@ -639,7 +653,7 @@ npt_ring_wait_space(struct npt_ring *ring, uint32_t size)
          npt_log("wait_space: ring %llu size=%u head=%u tail=%u cur=%u iter=%u",
                  (unsigned long long)ring->id, size, head, tail, ring->cur, iter);
       }
-      npt_ring_relax(ring, &iter);
+      npt_ring_relax(ring, &iter, &since);
    }
 
    npt_profile_record_full_wait(&ring->profile, iter);
@@ -958,6 +972,7 @@ npt_ring_wait_seqno(struct npt_ring *ring, uint32_t seqno)
     * pages -- without that, reads after head-advance can see stale
     * bytes. */
    uint32_t iter = 0;
+   int64_t since = 0;
    while (!npt_ring_seqno_status(ring, seqno)) {
       if (npt_ring_load_status(ring) & NPT_RING_STATUS_FATAL_BIT)
          return iter;
@@ -973,7 +988,7 @@ npt_ring_wait_seqno(struct npt_ring *ring, uint32_t seqno)
          npt_log("wait_seqno: ring %llu target=%u head=%u tail=%u cur=%u iter=%u",
                  (unsigned long long)ring->id, seqno, head, tail, ring->cur, iter);
       }
-      npt_ring_relax(ring, &iter);
+      npt_ring_relax(ring, &iter, &since);
    }
    return iter;
 }
