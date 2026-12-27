@@ -48,9 +48,14 @@ static inline int cnd_wait(cnd_t *c, mtx_t *m) {
 /* FLS rather than TLS so the destructor fires on thread exit, matching
  * C11 tss_create(dtor). */
 typedef DWORD tss_t;
-typedef void (*tss_dtor_t)(void *);
+/* Windows calls it as a WINAPI function, which in 32-bit code removes its
+ * argument from the stack.  A plain C function does not, and Windows then
+ * goes on with a wrong stack pointer: the program crashes when a thread or
+ * the program itself ends. */
+#define NPT_TSS_DTOR WINAPI
+typedef void (NPT_TSS_DTOR *tss_dtor_t)(void *);
 static inline int tss_create(tss_t *key, tss_dtor_t dtor) {
-   *key = FlsAlloc((PFLS_CALLBACK_FUNCTION)dtor);
+   *key = FlsAlloc(dtor);
    return (*key == FLS_OUT_OF_INDEXES) ? thrd_error : thrd_success;
 }
 static inline void *tss_get(tss_t key) { return FlsGetValue(key); }
@@ -110,6 +115,7 @@ static inline void npt_relax_sleep_us(unsigned us) {
 }
 #else
 #include "c11/threads.h"
+#define NPT_TSS_DTOR
 #include "util/macros.h"
 #include "util/os_misc.h"
 #include "util/u_math.h"
