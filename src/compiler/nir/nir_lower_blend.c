@@ -1155,7 +1155,9 @@ consume_dual_stores(nir_builder *b, nir_intrinsic_instr *store, void *data)
 
    assert(rt >= 0 && rt < 8 && "bounds for dual-source blending");
 
-   outputs[rt] = store->src[0].ssa;
+   /* The blend equations read alpha, which the shader may not write */
+   b->cursor = nir_before_instr(&store->instr);
+   outputs[rt] = nir_pad_vector(b, store->src[0].ssa, 4);
    nir_instr_remove(&store->instr);
    return true;
 }
