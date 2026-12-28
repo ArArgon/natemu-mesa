@@ -30,7 +30,7 @@ extern "C" {
  * together).  A clear bit always means "not supported". */
 #define TRITON_HOSTCAP_D3D12                     (1u << 0)
 #define TRITON_HOSTCAP_TBDR                      (1u << 1)
-#define TRITON_HOSTCAP_MSAA_RTV_FORCED_SC1       (1u << 2)
+/* Bit 2 is reserved. */
 #define TRITON_HOSTCAP_EXTENDED_RESOURCE_SHARING (1u << 3)
 #define TRITON_HOSTCAP_MAP_DEFAULT_BUFFERS       (1u << 4)
 #define TRITON_HOSTCAP_SHADER_CACHE              (1u << 5)

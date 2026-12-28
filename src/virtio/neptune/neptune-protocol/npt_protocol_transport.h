@@ -71,6 +71,7 @@ struct npt_cmd_set_reply_stream {
 #define NPT_TRANSPORT_RING_SUBMIT_VQ_SEQNO 5u
 #define NPT_TRANSPORT_RING_WAIT_VQ_SEQNO   6u
 #define NPT_TRANSPORT_RING_WAIT_PEER       7u
+#define NPT_TRANSPORT_RING_SUBMIT          8u
 
 /* Virtio timelines (ring_idx values) every Neptune context is created
  * with.  0 is the CPU timeline; Win32 event fences use the upper half,
@@ -95,6 +96,39 @@ struct npt_cmd_set_reply_stream {
 #define NPT_RING_STATUS_HEARTBEAT_SHIFT 8u
 #define NPT_RING_STATUS_HEARTBEAT_ONE   (1u << NPT_RING_STATUS_HEARTBEAT_SHIFT)
 
+/* The host back end's workaround flags (NPT_WA_*), which the host writes
+ * into the ring blob at npt_cmd_create_ring.workaround_offset and
+ * publishes with its capset (NPT_CAPSET_D3D_WORKAROUND_FLAGS).  Each bit
+ * names something the guest does on top of plain translation, only when
+ * the bit is set, because the loaded back end is not fully compatible
+ * there.  A workaround is only something a perfectly compatible host
+ * could leave clear and still get a correct result: a patch the guest
+ * needs for correctness on every host is not one, and is done
+ * unconditionally.  The host decides which bits its back ends get.  The
+ * two ends move in lockstep, so a bit's meaning changes with both, with
+ * no compatibility path.
+ *
+ * Bits 6 and 7 change what the guest reports rather than what it
+ * translates.  LIFT_MSAA_FAMILY: the render-target members of a typeless
+ * family report the family's highest multisample quality, where the back
+ * end's own answers split the family (Metal has no multisampled integer
+ * target).  CONSERVATIVE_RASTER_TIER1_LABEL: a D3D12 device offered at
+ * 12_1 reports conservative rasterization tier 1 where the back end has
+ * none; a pipeline which enables it then fails at create.
+ *
+ * NPT_WA_FLAGS_PRESENT is not a workaround bit: it marks the ring's word
+ * as written by the host, and is not part of the flags the back end
+ * reports. */
+#define NPT_WA_FLAGS_PRESENT                     (1u << 31) /* host wrote the word */
+#define NPT_WA_WIDEN_SCALAR_VS_INPUT_MASK        (1u << 0)  /* scalar .x IA VS input -> .xy */
+#define NPT_WA_TYPE_VS_INPUT_FROM_VERTEX_FORMAT  (1u << 1)  /* VS ISGN comp type from bound format */
+#define NPT_WA_LINEARIZE_NOPERSPECTIVE_PS_INPUT  (1u << 2)  /* dcl_input_ps noperspective -> linear */
+#define NPT_WA_FILL_PS_INPUT_COVERAGE_UNDER_TIR  (1u << 3)  /* PS vCoverage = the forced count's mask */
+#define NPT_WA_OM_SAMPLE_MASK_WITHOUT_TARGETS    (1u << 4)  /* sample mask ignored with no target bound */
+#define NPT_WA_STREAM_OUTPUT_GAPS                (1u << 5)  /* SO decl gaps refused; SO without a GS dropped */
+#define NPT_WA_LIFT_MSAA_FAMILY                  (1u << 6)  /* typeless family's targets: the family's best MSAA quality */
+#define NPT_WA_CONSERVATIVE_RASTER_TIER1_LABEL   (1u << 7)  /* D3D12 conservative raster tier 1, for the 12_1 label */
+
 struct npt_cmd_create_ring {
    struct npt_command_header header;
    uint64_t ring_id;
@@ -115,9 +149,8 @@ struct npt_cmd_create_ring {
    uint32_t priority_valid;
    int32_t  priority;
    /* Guest-chosen byte offset within the ring blob at which the host writes the
-    * workaround-flags word; 0 = the guest does not want them.  The bits are
-    * defined per side against the same wire values: npt_library.h on the host,
-    * npt_workaround.h on the guest. */
+    * workaround-flags word (NPT_WA_*, ORed with NPT_WA_FLAGS_PRESENT); 0 = the
+    * guest does not want them. */
    uint32_t workaround_offset;
 };
 
@@ -188,6 +221,57 @@ struct npt_cmd_wait_virtqueue_seqno {
    uint32_t seqno;
    uint32_t pad;
 };
+
+/* A submission of a ring's stream, with a completion the guest's kernel
+ * can wait for.  Context-only: it arrives with a fence on timeline
+ * `ring_idx`, as a command of the guest's kernel driver does.
+ *
+ * It wakes the ring.  When the ring's head is at or past `seqno` -- the
+ * host has run everything the guest had recorded when it submitted -- the
+ * ring's own thread runs the command which comes with it, if there is
+ * one, with the reply window as its reply stream, and then retires the
+ * next fence of `ring_idx`.  So a command submitted this way runs in the
+ * ring's order, on the ring's thread, and the submission is complete when
+ * the command has run; one without a command is complete when the ring
+ * has got as far as `seqno`.
+ *
+ * The command: `cmd_size` bytes which follow this structure when
+ * `res_id` is 0, or `cmd_size` bytes at `cmd_offset` of resource `res_id`
+ * otherwise; none when `cmd_size` is 0.  The reply window: `reply_size`
+ * bytes at `reply_offset` of `reply_res_id`, none when `reply_size` is 0.
+ *
+ * A fence of a timeline covers every submission which arrived before it
+ * on that timeline, however many: it is retired once they are all
+ * complete.  The fences of a timeline are retired strictly in the order
+ * they arrive: a host may merge fences, and a later one retired first
+ * would complete an earlier one with it.  The timelines a guest's driver
+ * uses are the two below; a submission's command is decoded where the
+ * ring's own stream is, so it cannot itself execute a command stream from
+ * a resource.  A submission the host cannot take -- its ring is stopped,
+ * or holds as many as the host keeps -- makes the context fatal, as a
+ * malformed one does: its command does not run and its window is not
+ * written.  A host says it takes the command in its capset
+ * (VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_RING_SUBMIT). */
+#define NPT_RING_TIMELINE_SYNC  1u  /* complete: the command has run        */
+#define NPT_RING_TIMELINE_ASYNC 2u  /* complete: the ring got to the position */
+
+struct npt_cmd_submit_ring {
+   struct npt_command_header header;
+   uint64_t ring_id;
+   uint32_t seqno;
+   uint32_t ring_idx;
+   uint32_t res_id;
+   uint32_t cmd_offset;
+   uint32_t cmd_size;
+   uint32_t reply_res_id;
+   uint32_t reply_offset;
+   uint32_t reply_size;
+};
+
+/* The most bytes of command a submission carries inline (res_id 0); a
+ * larger command goes in a resource.  A host refuses an inline one above
+ * it as malformed. */
+#define NPT_RING_SUBMIT_INLINE_MAX 4096u
 
 /* ====================================================================== */
 /* COM                                                                    */
@@ -516,6 +600,7 @@ struct npt_cmd_shared_open_res_reply {
 #define NPT_TRANSPORT_EVENT_ARM_FENCE 1u
 #define NPT_TRANSPORT_EVENT_RELEASE   2u
 #define NPT_TRANSPORT_EVENT_GATE_WAIT 3u
+#define NPT_TRANSPORT_EVENT_FENCE11_SIGNAL 4u
 
 /* Token = (uintptr_t) of the guest-side HANDLE. */
 struct npt_cmd_register_event {
@@ -565,6 +650,44 @@ struct npt_cmd_gate_wait {
 
 struct npt_cmd_gate_wait_reply {
    struct npt_reply_header header;
+};
+
+/* Raises the ID3D11Fence header.object_id to `value` from the CPU, as
+ * ID3D12Fence::Signal raises a D3D12 fence: what an
+ * ID3D11DeviceContext4::Wait holds for that value goes on.  D3D11 has no
+ * CPU signal; this is how a guest lets a device's GPU work run behind
+ * something only its kernel orders, by carrying the command in a submission
+ * the kernel lets through no earlier: a gate's start commands, or a
+ * submission of its own, which the host answers as soon as it has run it.
+ *
+ * A raise is context-only: from a ring it would take effect in the
+ * stream's order, not the kernel's, and the context goes fatal.  Value 0
+ * raises nothing and may come from a ring: it asks.  With
+ * NPT_CMD_FLAG_REPLY the guest learns whether the host can raise the
+ * fence: S_OK, or E_NOTIMPL for a back end without a CPU signal for its
+ * D3D11 fences.  A guest asks once, before it puts a Wait on the fence,
+ * and puts none on a host which cannot.
+ *
+ * An id that is not an ID3D11Fence makes the context fatal.  A fence
+ * never goes down: a value at or below the fence's own does nothing.  The
+ * host keeps a bounded number of such fences per context; past that the
+ * ask is answered E_OUTOFMEMORY (not fatal) and a raise of a fence it did
+ * not keep does nothing.  The guest does not also Signal such a fence on
+ * a context.
+ *
+ * No GPU work stays held behind a fence the guest stops raising: when the
+ * guest releases its last reference to it, when the context's rings go
+ * fatal and before the context goes, the host raises it to the highest
+ * value a Wait on it named (never further: the fence may be shared), and
+ * it lets go of work a Wait has held longer than the back end keeps work
+ * waiting (Metal ends it with an error), with a log. */
+struct npt_cmd_fence11_signal {
+   struct npt_command_header header;
+   uint64_t value;
+};
+
+struct npt_cmd_fence11_signal_reply {
+   struct npt_reply_header header; /* header.cmd_return = HRESULT */
 };
 
 /* ====================================================================== */
@@ -655,5 +778,73 @@ struct npt_cmd_register_fence_feedback {
    uint32_t fence_api;
    uint32_t pad;
 };
+
+/* ---- D3D capabilities a host publishes with its capset ----------------
+ *
+ * What a host's back end answers to the capability queries of each API,
+ * taken once by the host and published after the fixed part of the
+ * Neptune capset, so a guest driver can answer its own capability queries
+ * before it has a device.  This is not a command: nothing of it goes over
+ * a ring.
+ *
+ * The list is a run of entries, each a header and `size` bytes, the next
+ * one starting at the next multiple of four.  An entry is the answer to
+ * one query: `feature` is the API's own number for it (D3D11_FEATURE,
+ * D3D12_FEATURE) and the bytes are the API's structure for it, as the
+ * back end filled it.  A reader takes an entry only when `size` is the
+ * size it has for that structure, and treats any other as absent; a
+ * feature the back end refused has no entry.  The numbers from
+ * NPT_CAPSET_D3D_PRIVATE on are not the API's: each is one uint32_t. */
+#define NPT_CAPSET_D3D_API_D3D11 11u
+#define NPT_CAPSET_D3D_API_D3D12 12u
+
+#define NPT_CAPSET_D3D_PRIVATE                0x8000u
+/* The feature level the back end's device reached (D3D_FEATURE_LEVEL). */
+#define NPT_CAPSET_D3D_FEATURE_LEVEL          (NPT_CAPSET_D3D_PRIVATE + 0u)
+/* D3D12: the queue types which take the global realtime priority, a bit
+ * per D3D12_COMMAND_LIST_TYPE. */
+#define NPT_CAPSET_D3D_REALTIME_QUEUE_TYPES   (NPT_CAPSET_D3D_PRIVATE + 1u)
+/* D3D12: the highest shader model the back end takes (D3D_SHADER_MODEL). */
+#define NPT_CAPSET_D3D_HIGHEST_SHADER_MODEL   (NPT_CAPSET_D3D_PRIVATE + 2u)
+/* D3D12: nonzero when the back end creates a row-major texture on a
+ * CPU-visible heap. */
+#define NPT_CAPSET_D3D_ROW_MAJOR_ON_CPU_HEAP  (NPT_CAPSET_D3D_PRIVATE + 3u)
+/* The back end's workaround flags: the NPT_WA_* bits, without
+ * NPT_WA_FLAGS_PRESENT, for a guest which has no ring yet. */
+#define NPT_CAPSET_D3D_WORKAROUND_FLAGS       (NPT_CAPSET_D3D_PRIVATE + 4u)
+
+struct npt_capset_d3d_entry {
+   uint16_t api;      /* NPT_CAPSET_D3D_API_* */
+   uint16_t feature;
+   uint32_t size;     /* of the bytes which follow, without the padding */
+};
+
+/* The entry after `e` in a list of `end - (const uint8_t *)list` bytes,
+ * or NULL when `e` is the last whole one.  `e` NULL gives the first. */
+static inline const struct npt_capset_d3d_entry *
+npt_capset_d3d_next(const void *list, uint32_t list_size,
+                    const struct npt_capset_d3d_entry *e)
+{
+   const uint8_t *const base = (const uint8_t *)list;
+   uint64_t off = 0;
+   if (e) {
+      off = (uint64_t)((const uint8_t *)e - base) + sizeof(*e) +
+            (((uint64_t)e->size + 3u) & ~(uint64_t)3u);
+   }
+   if (off + sizeof(*e) > list_size)
+      return NULL;
+   const struct npt_capset_d3d_entry *next =
+      (const struct npt_capset_d3d_entry *)(base + off);
+   if ((uint64_t)next->size > list_size - off - sizeof(*e))
+      return NULL;
+   return next;
+}
+
+/* The bytes of entry `e`. */
+static inline const void *
+npt_capset_d3d_data(const struct npt_capset_d3d_entry *e)
+{
+   return e + 1;
+}
 
 #endif /* NPT_PROTOCOL_TRANSPORT_H */

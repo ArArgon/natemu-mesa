@@ -142,7 +142,13 @@ struct npt_capset {
    /* NPT_CAPSET_CAP_* bits.  Hosts predating the field zero the whole
     * struct, so a clear bit always means "not supported". */
    uint32_t caps_flags;
-   uint32_t pad[13];
+   /* The D3D implementation behind each API; 0 when the host names none. */
+   uint32_t backend_d3d11;
+   uint32_t backend_d3d12;
+   /* The bytes of the list of D3D capabilities which follows the structure
+    * in the capset (npt_capset_d3d_entry); not read here. */
+   uint32_t d3d_caps_size;
+   uint32_t pad[10];
 };
 
 /* The host has a D3D12 backend; D3D12CreateDevice
@@ -150,12 +156,12 @@ struct npt_capset {
  * back to D3D11 themselves). */
 #define NPT_CAPSET_CAP_D3D12 (1u << 0)
 
-/* Backend-capability bits (host: neptune_hw.h, matched by review).  All
- * five vary by backend; Triton folds them into adapter-scope cap
+/* Backend-capability bits (host: neptune_hw.h, matched by review).  They
+ * vary by backend; Triton folds them into adapter-scope cap
  * answers through its own TRITON_HOSTCAP_* mirror.  A clear bit always
  * means "not supported" (old hosts zero the struct). */
 #define NPT_CAPSET_CAP_TBDR                      (1u << 1)
-#define NPT_CAPSET_CAP_MSAA_RTV_FORCED_SC1       (1u << 2)
+/* Bit 2 is reserved. */
 #define NPT_CAPSET_CAP_EXTENDED_RESOURCE_SHARING (1u << 3)
 #define NPT_CAPSET_CAP_MAP_DEFAULT_BUFFERS       (1u << 4)
 #define NPT_CAPSET_CAP_SHADER_CACHE              (1u << 5)

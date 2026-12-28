@@ -1444,6 +1444,7 @@ npt_ring_get_command_reply(struct npt_ring *ring,
                                + submit->reply_offset;
    submit->dec.cur = reply_base;
    submit->dec.end = reply_base + submit->reply_size;
+   submit->dec.fatal = false;
    return &submit->dec;
 }
 
